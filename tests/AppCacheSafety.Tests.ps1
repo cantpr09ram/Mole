@@ -1241,3 +1241,59 @@ Describe 'Electron updater caches' {
         Test-Path -LiteralPath $file | Should -BeTrue
     }
 }
+
+Describe 'Nuitka and embedded tool caches' {
+    BeforeEach {
+        $env:USERPROFILE = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0,8))
+        $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'Local'
+        $env:APPDATA = Join-Path $env:USERPROFILE 'Roaming'
+        $env:MO_NO_OPLOG = '1'
+        $script:Config.WhitelistFile = Join-Path $env:USERPROFILE 'whitelist.txt'
+        $script:MoleCleanPathGuard = $true
+        Set-DryRunMode -Enabled $false
+        Reset-CleanupStats
+        Mock Get-Process { @() }
+        Mock Start-Section {}
+        Mock Stop-Section {}
+        $nuitka = "$env:LOCALAPPDATA\Nuitka\Nuitka\Cache"
+        $gcc = "$nuitka\downloads\gcc\x86_64\14.2.0posix"
+        $script:Removed = @(
+            (New-CacheFile "$nuitka\ccache\0\entry"),
+            (New-CacheFile "$nuitka\module-cache\abc@1.json"),
+            (New-CacheFile "$gcc\winlibs.zip"),
+            (New-CacheFile "$env:LOCALAPPDATA\eim\offline_archives\archive_v6.1.1_windows-x64.zst"),
+            (New-CacheFile "$env:LOCALAPPDATA\Raspberry Pi\Raspberry Pi Imager\cache\lastdownload.cache")
+        )
+        $script:Kept = @(
+            (New-CacheFile "$gcc\mingw64\bin\gcc.exe"),
+            (New-CacheFile "$gcc\mingw64\lib\python3.9\test\zipdir.zip"),
+            (New-CacheFile "$nuitka\downloads\ccache\v4.2\ccache.zip"),
+            (New-CacheFile "$nuitka\downloads\data-files\tool\pack.zip"),
+            (New-CacheFile "$env:APPDATA\eim\eim.json")
+        )
+        $null = New-CacheFile "$nuitka\downloads\data-files\tool\readme.txt"
+    }
+
+    It 'Removes rebuildable downloads and keeps unpacked toolchains, lone archives and settings' {
+        Clear-NuitkaCaches
+        Clear-EmbeddedToolCaches
+        foreach ($gone in $script:Removed) { Test-Path -LiteralPath $gone | Should -BeFalse }
+        foreach ($kept in $script:Kept) { Test-Path -LiteralPath $kept | Should -BeTrue }
+    }
+
+    It 'Keeps the caches owned by <Owner>' -ForEach @(
+        @{ Owner = 'python' }, @{ Owner = 'eim' }, @{ Owner = 'rpi-imager' }, @{ Owner = 'unknown' }
+    ) {
+        if ($Owner -eq 'unknown') { Mock Get-Process { throw 'incomplete inventory' } }
+        else { Mock Get-Process { [pscustomobject]@{ProcessName=$Owner} } }
+        Clear-NuitkaCaches
+        Clear-EmbeddedToolCaches
+        $owned = switch ($Owner) {
+            'python' { $script:Removed[0..2] }
+            'eim' { $script:Removed[3] }
+            'rpi-imager' { $script:Removed[4] }
+            default { $script:Removed }
+        }
+        foreach ($kept in $owned) { Test-Path -LiteralPath $kept | Should -BeTrue }
+    }
+}

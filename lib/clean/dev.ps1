@@ -404,6 +404,37 @@ function Clear-PythonCaches {
     if (Test-Path $pytestCachePath) {
         $null = Remove-SafeItem -Path $pytestCachePath -Description "pytest cache" -Recurse
     }
+
+    Clear-NuitkaCaches
+}
+
+# Nuitka's compile caches. Nuitka saves each tool it downloads (MinGW64, ccache,
+# depends) as downloads\<tool>\[arch]\[version]\<file>.zip and unpacks it there;
+# it reads the unpacked .exe first and needs the .zip only when that is missing.
+# So a .zip in those three levels goes once something is unpacked beside it;
+# a folder holding a .zip is not searched further, nor links or data-files.
+function Clear-NuitkaCaches {
+    $nuitkaCache = "$env:LOCALAPPDATA\Nuitka\Nuitka\Cache"
+    $nuitkaOwners = @('python', 'pythonw', 'nuitka', 'ccache')
+    foreach ($leaf in @('ccache', 'module-cache')) {
+        Clear-MoleAppCache -Path (Join-Path $nuitkaCache $leaf) -Description "Nuitka cache" -Processes $nuitkaOwners
+    }
+    $folders = @(Join-Path $nuitkaCache 'downloads')
+    $archives = @()
+    foreach ($depth in 1..3) {
+        $children = @($folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -Force -ErrorAction SilentlyContinue } |
+            Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Name -ne 'data-files' })
+        $folders = @()
+        foreach ($child in $children) {
+            $entries = @(Get-ChildItem -LiteralPath $child.FullName -Force -ErrorAction SilentlyContinue)
+            $zips = @($entries | Where-Object { -not $_.PSIsContainer -and $_.Extension -eq '.zip' })
+            if ($zips.Count -eq 0) { $folders += $child.FullName }
+            elseif ($entries.Count -gt $zips.Count) { $archives += @($zips | ForEach-Object { $_.FullName }) }
+        }
+    }
+    if ($archives.Count -gt 0) {
+        Remove-SafeItems -Paths $archives -Description "Nuitka download archives" -CanRemove { Test-MoleCacheOwnerIdle -Names $nuitkaOwners }
+    }
 }
 
 # ============================================================================
@@ -900,6 +931,22 @@ function Clear-GitCaches {
 }
 
 # ============================================================================
+# Embedded Tools
+# ============================================================================
+
+function Clear-EmbeddedToolCaches {
+    # Espressif Installation Manager installs ESP-IDF under C:\Espressif and keeps
+    # its settings in %APPDATA%\eim; offline_archives holds the downloaded bundle.
+    $eimOwners = @('eim', 'eim-gui', 'eim_gui')
+    Clear-MoleAppCache -Path "$env:LOCALAPPDATA\eim\offline_archives" -Description "Espressif EIM downloads" -Processes $eimOwners
+    Clear-MoleOwnerLogs -Path "$env:LOCALAPPDATA\eim\logs" -Description "Espressif EIM logs" -Processes $eimOwners
+
+    # Raspberry Pi Imager keeps the last OS image it downloaded and Qt shader
+    # files here; its settings are in the registry.
+    Clear-MoleAppCache -Path "$env:LOCALAPPDATA\Raspberry Pi\Raspberry Pi Imager\cache" -Description "Raspberry Pi Imager cache" -Processes @('rpi-imager', 'rpi-imager-callback-relay')
+}
+
+# ============================================================================
 # AI command-line tools' old releases
 # ============================================================================
 # Claude Code, Codex, Cursor Agent and GitHub Copilot CLI each update by
@@ -1300,6 +1347,9 @@ function Invoke-DevToolsCleanup {
     
     # Git
     Clear-GitCaches
+
+    # Embedded tools (Espressif EIM, Raspberry Pi Imager)
+    Clear-EmbeddedToolCaches
 
     # AI command-line tools' superseded releases (Claude Code, Codex, Cursor Agent, Copilot)
     Clear-AiCliOldVersions
